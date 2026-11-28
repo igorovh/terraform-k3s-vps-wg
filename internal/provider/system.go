@@ -4,17 +4,24 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 const (
 	k3sResolvConfPath = "/etc/vpsk3s/resolv.conf"
 	sysctlConfPath    = "/etc/sysctl.d/90-vpsk3s.conf"
-	maxNameservers    = 3
+	journaldConfPath  = "/etc/systemd/journald.conf.d/90-vpsk3s.conf"
+	// K3s 1.32+ loads kubelet drop-ins from this directory.
+	kubeletConfPath = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-vpsk3s.conf"
+	maxNameservers  = 3
 )
 
 func configureNodeSystem(client *SSHClient, cfg ClusterConfig) error {
 	if err := configureSysctl(client, cfg.Sysctl); err != nil {
+		return err
+	}
+	if err := configureJournald(client, cfg.Journald); err != nil {
 		return err
 	}
 	if !cfg.DNS.Enabled {
@@ -51,6 +58,64 @@ func renderSysctlConf(values map[string]string) string {
 		fmt.Fprintf(&b, "%s = %s\n", k, strings.TrimSpace(values[k]))
 	}
 	return b.String()
+}
+
+func configureJournald(client *SSHClient, j JournaldConfig) error {
+	changed, err := syncManagedFile(client, journaldConfPath, renderJournaldConf(j))
+	if err != nil || !changed {
+		return err
+	}
+	_, err = client.Run("systemctl restart systemd-journald")
+	return err
+}
+
+func renderJournaldConf(j JournaldConfig) string {
+	if j.SystemMaxUse == "" {
+		return ""
+	}
+	return "# Managed by terraform-provider-k3s-vps-wg.\n[Journal]\nSystemMaxUse=" + j.SystemMaxUse + "\n"
+}
+
+func renderKubeletConf(values map[string]string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("# Managed by terraform-provider-k3s-vps-wg.\n")
+	b.WriteString("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n")
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s: %s\n", k, kubeletValue(values[k]))
+	}
+	return b.String()
+}
+
+// kubeletValue keeps integers and booleans as YAML scalars and quotes everything else.
+func kubeletValue(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "true" || v == "false" {
+		return v
+	}
+	if _, err := strconv.ParseInt(v, 10, 64); err == nil {
+		return v
+	}
+	return strconv.Quote(v)
+}
+
+// syncManagedFile writes content, or removes the file when content is empty, and reports a change.
+func syncManagedFile(client *SSHClient, path, content string) (bool, error) {
+	if content == "" {
+		out, err := client.Run("if [ -e " + shellQuote(path) + " ]; then rm -f " + shellQuote(path) + "; echo removed; fi")
+		return out == "removed", err
+	}
+	if client.FileEquals(path, []byte(content)) {
+		return false, nil
+	}
+	return true, client.Upload(path, []byte(content), 0644)
 }
 
 func configureK3sResolvConf(client *SSHClient, dns DNSConfig) error {

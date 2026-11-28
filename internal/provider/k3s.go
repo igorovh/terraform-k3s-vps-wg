@@ -80,6 +80,11 @@ func installK3s(client *SSHClient, cfg ClusterConfig, node NodeConfig) error {
 	if _, err := client.Run("apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y " + strings.Join(packages, " ")); err != nil {
 		return err
 	}
+	// Written before the install script so the first kubelet start already uses it.
+	kubeletChanged, err := syncManagedFile(client, kubeletConfPath, renderKubeletConf(cfg.KubeletConfig))
+	if err != nil {
+		return err
+	}
 	config := []byte(renderK3sConfig(cfg, node))
 	configPath := "/etc/rancher/k3s/config.yaml"
 	unchanged := client.FileEquals(configPath, config)
@@ -98,7 +103,7 @@ func installK3s(client *SSHClient, cfg ClusterConfig, node NodeConfig) error {
 		installArg = "agent"
 	}
 	if client.IsActive(service) {
-		if unchanged {
+		if unchanged && !kubeletChanged {
 			return nil
 		}
 		_, err := client.Run("systemctl restart " + shellQuote(service))
@@ -108,7 +113,7 @@ func installK3s(client *SSHClient, cfg ClusterConfig, node NodeConfig) error {
 	if _, err := client.Run(cmd); err != nil {
 		return err
 	}
-	_, err := client.Run("for i in $(seq 1 60); do systemctl is-active " + shellQuote(service) + " >/dev/null 2>&1 && exit 0; sleep 5; done; systemctl status " + shellQuote(service) + " --no-pager; exit 1")
+	_, err = client.Run("for i in $(seq 1 60); do systemctl is-active " + shellQuote(service) + " >/dev/null 2>&1 && exit 0; sleep 5; done; systemctl status " + shellQuote(service) + " --no-pager; exit 1")
 	return err
 }
 

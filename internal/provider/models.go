@@ -44,6 +44,8 @@ type ClusterResourceModel struct {
 	AdminPeers types.Map    `tfsdk:"admin_peers"`
 	DNS        types.Object `tfsdk:"dns"`
 	Sysctl     types.Map    `tfsdk:"sysctl"`
+	Kubelet    types.Map    `tfsdk:"kubelet_config"`
+	Journald   types.Object `tfsdk:"journald"`
 
 	Kubeconfig                types.String `tfsdk:"kubeconfig"`
 	ServerURL                 types.String `tfsdk:"server_url"`
@@ -134,6 +136,10 @@ type StorageClassModel struct {
 	DefaultClass   types.Bool   `tfsdk:"default_class"`
 }
 
+type JournaldModel struct {
+	SystemMaxUse types.String `tfsdk:"system_max_use"`
+}
+
 type DNSModel struct {
 	Nameservers   types.List `tfsdk:"nameservers"`
 	SearchDomains types.List `tfsdk:"search_domains"`
@@ -163,6 +169,8 @@ type ClusterConfig struct {
 	AdminPeerNames     []string
 	DNS                DNSConfig
 	Sysctl             map[string]string
+	KubeletConfig      map[string]string
+	Journald           JournaldConfig
 	K3sToken           string
 	WGPrivateKeys      map[string]string
 	AdminWGPriv        string
@@ -248,6 +256,10 @@ type DNSConfig struct {
 	SearchDomains []string
 }
 
+type JournaldConfig struct {
+	SystemMaxUse string
+}
+
 type AdminPeerConfig struct {
 	Enabled         bool
 	Name            string
@@ -309,7 +321,9 @@ func expandClusterConfig(ctx context.Context, plan ClusterResourceModel, prior C
 	cfg.AdminPeer = expandAdminPeer(ctx, plan.AdminPeer)
 	cfg.AdminPeers, cfg.AdminPeerNames = expandAdminPeers(ctx, plan.AdminPeers)
 	cfg.DNS = expandDNS(ctx, plan.DNS)
-	cfg.Sysctl = expandSysctl(ctx, plan.Sysctl)
+	cfg.Sysctl = expandStringMap(ctx, plan.Sysctl)
+	cfg.KubeletConfig = expandStringMap(ctx, plan.Kubelet)
+	cfg.Journald = expandJournald(ctx, plan.Journald)
 
 	priorKeys := map[string]string{}
 	if !prior.WireGuardPrivateKeys.IsNull() && !prior.WireGuardPrivateKeys.IsUnknown() {
@@ -604,13 +618,22 @@ func expandDNS(ctx context.Context, obj types.Object) DNSConfig {
 	return DNSConfig{Enabled: true, Nameservers: stringList(ctx, m.Nameservers), SearchDomains: stringList(ctx, m.SearchDomains)}
 }
 
-func expandSysctl(ctx context.Context, m types.Map) map[string]string {
+func expandStringMap(ctx context.Context, m types.Map) map[string]string {
 	out := map[string]string{}
 	if m.IsNull() || m.IsUnknown() {
 		return out
 	}
 	m.ElementsAs(ctx, &out, false)
 	return out
+}
+
+func expandJournald(ctx context.Context, obj types.Object) JournaldConfig {
+	if obj.IsNull() || obj.IsUnknown() {
+		return JournaldConfig{}
+	}
+	var m JournaldModel
+	obj.As(ctx, &m, basetypes.ObjectAsOptions{})
+	return JournaldConfig{SystemMaxUse: strings.TrimSpace(valueStringDefault(m.SystemMaxUse, ""))}
 }
 
 func expandAdminPeer(ctx context.Context, obj types.Object) AdminPeerConfig {

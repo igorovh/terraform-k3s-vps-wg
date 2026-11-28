@@ -166,6 +166,24 @@ func sysctlAttribute() schema.MapAttribute {
 	}
 }
 
+func kubeletConfigAttribute() schema.MapAttribute {
+	return schema.MapAttribute{
+		Optional:            true,
+		ElementType:         types.StringType,
+		MarkdownDescription: "Top-level KubeletConfiguration fields written as a K3s kubelet drop-in on every node, e.g. { imageMaximumGCAge = \"168h\" }. Changing it restarts K3s.",
+	}
+}
+
+func journaldAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional:            true,
+		MarkdownDescription: "systemd-journald limits written to /etc/systemd/journald.conf.d/90-vpsk3s.conf on every node.",
+		Attributes: map[string]schema.Attribute{
+			"system_max_use": schema.StringAttribute{Optional: true, MarkdownDescription: "SystemMaxUse, e.g. \"1G\". The journald default is 10% of the filesystem, capped at 4G."},
+		},
+	}
+}
+
 func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 	var nodes []NodeModel
@@ -238,7 +256,9 @@ func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnosti
 		}
 	}
 	diags.Append(validateDNS(expandDNS(ctx, plan.DNS), expandK3s(ctx, plan.K3s))...)
-	diags.Append(validateSysctl(expandSysctl(ctx, plan.Sysctl))...)
+	diags.Append(validateSysctl(expandStringMap(ctx, plan.Sysctl))...)
+	diags.Append(validateKubeletConfig(expandStringMap(ctx, plan.Kubelet), expandK3s(ctx, plan.K3s))...)
+	diags.Append(validateJournald(expandJournald(ctx, plan.Journald))...)
 	addons := expandAddons(ctx, plan.Addons)
 	if addons.Traefik.Mode != "default" && addons.Traefik.Mode != "disabled" && addons.Traefik.Mode != "install" {
 		diags.AddAttributeError(pathRoot("addons"), "Invalid Traefik mode", "addons.traefik.mode must be one of default, disabled, install.")
@@ -305,6 +325,43 @@ func validateSysctl(values map[string]string) diag.Diagnostics {
 		if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\n\r#") {
 			diags.AddAttributeError(pathRoot("sysctl"), "Invalid sysctl value", fmt.Sprintf("Value for %q must be non-empty, on one line and without '#'.", key))
 		}
+	}
+	return diags
+}
+
+var (
+	kubeletKeyPattern    = regexp.MustCompile(`^[a-z][a-zA-Z0-9]*$`)
+	journaldSizePattern  = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?[KMGTPE]?$`)
+	reservedKubeletField = map[string]bool{"apiVersion": true, "kind": true}
+)
+
+func validateKubeletConfig(values map[string]string, k3s K3sConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for key, value := range values {
+		if !kubeletKeyPattern.MatchString(key) || reservedKubeletField[key] {
+			diags.AddAttributeError(pathRoot("kubelet_config"), "Invalid kubelet_config key", fmt.Sprintf("%q must be a top-level KubeletConfiguration field such as imageGCHighThresholdPercent.", key))
+		}
+		if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\n\r") {
+			diags.AddAttributeError(pathRoot("kubelet_config"), "Invalid kubelet_config value", fmt.Sprintf("Value for %q must be non-empty and on one line.", key))
+		}
+	}
+	if len(values) == 0 {
+		return diags
+	}
+	// Kubelet flags override config files, so the same setting in both is silently ignored.
+	for _, arg := range append(append([]string{}, k3s.ExtraServerArgs...), k3s.ExtraAgentArgs...) {
+		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(arg), "--"), "kubelet-arg") {
+			diags.AddAttributeWarning(pathRoot("kubelet_config"), "kubelet_config mixed with kubelet-arg", "Settings passed with kubelet-arg take precedence over kubelet_config.")
+			break
+		}
+	}
+	return diags
+}
+
+func validateJournald(j JournaldConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if j.SystemMaxUse != "" && !journaldSizePattern.MatchString(j.SystemMaxUse) {
+		diags.AddAttributeError(pathRoot("journald"), "Invalid journald.system_max_use", fmt.Sprintf("%q must be a size such as 512M or 1G.", j.SystemMaxUse))
 	}
 	return diags
 }

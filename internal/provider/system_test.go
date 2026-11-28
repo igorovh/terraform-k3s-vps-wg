@@ -46,6 +46,59 @@ func TestRenderSysctlConfIsSorted(t *testing.T) {
 	}
 }
 
+func TestRenderKubeletConfTypesValues(t *testing.T) {
+	got := renderKubeletConf(map[string]string{"imageMaximumGCAge": "168h", "imageGCHighThresholdPercent": " 70 ", "serializeImagePulls": "false"})
+	want := "# Managed by terraform-provider-k3s-vps-wg.\n" +
+		"apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n" +
+		"imageGCHighThresholdPercent: 70\nimageMaximumGCAge: \"168h\"\nserializeImagePulls: false\n"
+	if got != want {
+		t.Fatalf("renderKubeletConf() = %q, want %q", got, want)
+	}
+	if got := renderKubeletConf(nil); got != "" {
+		t.Fatalf("empty kubelet_config must remove the drop-in, got %q", got)
+	}
+}
+
+func TestRenderJournaldConf(t *testing.T) {
+	if got, want := renderJournaldConf(JournaldConfig{SystemMaxUse: "1G"}), "# Managed by terraform-provider-k3s-vps-wg.\n[Journal]\nSystemMaxUse=1G\n"; got != want {
+		t.Fatalf("renderJournaldConf() = %q, want %q", got, want)
+	}
+	if got := renderJournaldConf(JournaldConfig{}); got != "" {
+		t.Fatalf("journald without limits must remove the drop-in, got %q", got)
+	}
+}
+
+func TestValidateKubeletConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		values  map[string]string
+		wantErr bool
+	}{
+		{"known fields", map[string]string{"imageGCLowThresholdPercent": "60", "imageMaximumGCAge": "168h"}, false},
+		{"kind is set by the provider", map[string]string{"kind": "Pod"}, true},
+		{"nested key", map[string]string{"evictionHard.memory.available": "100Mi"}, true},
+		{"newline injects another field", map[string]string{"imageMaximumGCAge": "168h\nfailSwapOn: false"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validateKubeletConfig(tc.values, K3sConfig{}).HasError(); got != tc.wantErr {
+				t.Fatalf("validateKubeletConfig() error = %v, want %v", got, tc.wantErr)
+			}
+		})
+	}
+	if d := validateKubeletConfig(map[string]string{"imageMaximumGCAge": "168h"}, K3sConfig{ExtraAgentArgs: []string{"--kubelet-arg=max-pods=50"}}); d.WarningsCount() != 1 {
+		t.Fatalf("mixing kubelet-arg with kubelet_config must warn, got %v", d)
+	}
+}
+
+func TestValidateJournald(t *testing.T) {
+	for value, wantErr := range map[string]bool{"": false, "1G": false, "512M": false, "1.5G": false, "1 G": true, "1GB": true} {
+		if got := validateJournald(JournaldConfig{SystemMaxUse: value}).HasError(); got != wantErr {
+			t.Fatalf("validateJournald(%q) error = %v, want %v", value, got, wantErr)
+		}
+	}
+}
+
 func TestRenderK3sConfigResolvConf(t *testing.T) {
 	cfg := ClusterConfig{
 		Nodes: map[string]NodeConfig{
