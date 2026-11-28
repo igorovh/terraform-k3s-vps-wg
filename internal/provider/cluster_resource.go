@@ -296,6 +296,8 @@ func clusterSchema(ctx context.Context) schema.Schema {
 			"admin_peers":                  adminPeersAttribute(),
 			"dns":                          dnsAttribute(),
 			"sysctl":                       sysctlAttribute(),
+			"kubelet_config":               kubeletConfigAttribute(),
+			"journald":                     journaldAttribute(),
 			"kubeconfig":                   schema.StringAttribute{Computed: true, Sensitive: true},
 			"server_url":                   schema.StringAttribute{Computed: true},
 			"admin_wireguard_config":       schema.StringAttribute{Computed: true, Sensitive: true},

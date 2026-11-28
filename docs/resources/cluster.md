@@ -33,6 +33,8 @@ resource "vpsk3s_cluster" "test" {
 - `admin_peers` is optional and is intended for multiple developer or pipeline WireGuard peers.
 - `dns` is optional. When set, K3s uses a provider-managed `resolv.conf`.
 - `sysctl` is optional and sets kernel parameters on every node.
+- `kubelet_config` is optional and sets kubelet configuration fields on every node.
+- `journald` is optional and limits the systemd journal on every node.
 
 ## Node Object
 
@@ -134,6 +136,32 @@ sysctl = {
 ```
 
 Values are written to `/etc/sysctl.d/90-vpsk3s.conf` and applied with `sysctl -p` on every apply, so they also persist across reboots. An unknown key fails the apply. Removing the map deletes the file, but the current runtime values stay until the next reboot.
+
+## Kubelet
+
+```hcl
+kubelet_config = {
+  imageGCHighThresholdPercent = "70"
+  imageGCLowThresholdPercent  = "60"
+  imageMaximumGCAge           = "168h"
+}
+```
+
+Keys are top-level [KubeletConfiguration](https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/) fields. They are written to `/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-vpsk3s.conf`, the K3s kubelet drop-in directory (K3s v1.32 and newer). Integers and `true`/`false` are written as YAML scalars and everything else as a quoted string, so nested fields such as `evictionHard` are not supported.
+
+The example keeps disk usage below an 80% alert: the default image GC starts at 85% and keeps every unused image until then, so images from old deployments fill the disk. `imageMaximumGCAge` also removes images that no container used for 7 days.
+
+Changing or removing the map restarts K3s on each node in turn; the provider does not wait for the node to become Ready. Kubelet flags passed with `kubelet-arg` take precedence over these fields.
+
+## Journald
+
+```hcl
+journald = {
+  system_max_use = "1G"
+}
+```
+
+Writes `SystemMaxUse` to `/etc/systemd/journald.conf.d/90-vpsk3s.conf` and restarts `systemd-journald` when the file changes. Without a limit journald keeps up to 10% of the filesystem, capped at 4G. Removing the block deletes the file.
 
 ## Firewall
 
