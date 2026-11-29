@@ -1,5 +1,5 @@
 terraform {
-  required_providers { vpsk3s = { source = "igorovh/k3s-vps-wg", version = "0.1.6" } }
+  required_providers { vpsk3s = { source = "igorovh/k3s-vps-wg", version = "0.1.7" } }
 }
 
 variable "pipeline_wireguard_public_key" {

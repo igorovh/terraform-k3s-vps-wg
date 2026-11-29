@@ -60,6 +60,10 @@ func configureFirewall(client *SSHClient, cfg ClusterConfig, node NodeConfig) er
 	if _, err := client.Run(string(script)); err != nil {
 		return err
 	}
+	// The UFW reset can drop fail2ban's INPUT jump; a restart re-adds it and restores bans.
+	if _, err := client.Run("systemctl try-restart fail2ban.service 2>/dev/null || true"); err != nil {
+		return err
+	}
 	return client.Upload(ufwRulesMarker, script, 0600)
 }
 

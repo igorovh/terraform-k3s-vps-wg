@@ -53,6 +53,7 @@ func (r *clusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 		return
 	}
 	resp.Diagnostics.Append(validatePlan(ctx, plan)...)
+	resp.Diagnostics.Append(planSSHDAccess(ctx, plan, r.provider)...)
 	if req.State.Raw.IsNull() {
 		return
 	}
@@ -155,6 +156,9 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 				err = configureNodeSystem(client, cfg)
 			}
 			if err == nil {
+				err = configureSSHAccess(client, cfg, n)
+			}
+			if err == nil {
 				err = configureWireGuard(client, cfg, n)
 			}
 			client.Close()
@@ -185,6 +189,9 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 			err = configureHostnameAndHosts(client, cfg, n)
 			if err == nil {
 				err = configureNodeSystem(client, cfg)
+			}
+			if err == nil {
+				err = configureSSHAccess(client, cfg, n)
 			}
 			client.Close()
 			if err != nil {
@@ -298,6 +305,8 @@ func clusterSchema(ctx context.Context) schema.Schema {
 			"sysctl":                       sysctlAttribute(),
 			"kubelet_config":               kubeletConfigAttribute(),
 			"journald":                     journaldAttribute(),
+			"sshd":                         sshdAttribute(),
+			"fail2ban":                     fail2banAttribute(),
 			"kubeconfig":                   schema.StringAttribute{Computed: true, Sensitive: true},
 			"server_url":                   schema.StringAttribute{Computed: true},
 			"admin_wireguard_config":       schema.StringAttribute{Computed: true, Sensitive: true},

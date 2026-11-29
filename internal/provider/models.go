@@ -46,6 +46,8 @@ type ClusterResourceModel struct {
 	Sysctl     types.Map    `tfsdk:"sysctl"`
 	Kubelet    types.Map    `tfsdk:"kubelet_config"`
 	Journald   types.Object `tfsdk:"journald"`
+	SSHD       types.Object `tfsdk:"sshd"`
+	Fail2ban   types.Object `tfsdk:"fail2ban"`
 
 	Kubeconfig                types.String `tfsdk:"kubeconfig"`
 	ServerURL                 types.String `tfsdk:"server_url"`
@@ -140,6 +142,23 @@ type JournaldModel struct {
 	SystemMaxUse types.String `tfsdk:"system_max_use"`
 }
 
+type SSHDModel struct {
+	PasswordAuthentication types.Bool   `tfsdk:"password_authentication"`
+	PermitRootLogin        types.String `tfsdk:"permit_root_login"`
+	MaxAuthTries           types.Int64  `tfsdk:"max_auth_tries"`
+	X11Forwarding          types.Bool   `tfsdk:"x11_forwarding"`
+}
+
+type Fail2banModel struct {
+	Enabled          types.Bool   `tfsdk:"enabled"`
+	MaxRetry         types.Int64  `tfsdk:"maxretry"`
+	FindTime         types.String `tfsdk:"findtime"`
+	BanTime          types.String `tfsdk:"bantime"`
+	BanTimeIncrement types.Bool   `tfsdk:"bantime_increment"`
+	BanTimeMax       types.String `tfsdk:"bantime_max"`
+	IgnoreCIDRs      types.List   `tfsdk:"ignore_cidrs"`
+}
+
 type DNSModel struct {
 	Nameservers   types.List `tfsdk:"nameservers"`
 	SearchDomains types.List `tfsdk:"search_domains"`
@@ -171,6 +190,8 @@ type ClusterConfig struct {
 	Sysctl             map[string]string
 	KubeletConfig      map[string]string
 	Journald           JournaldConfig
+	SSHD               SSHDConfig
+	Fail2ban           Fail2banConfig
 	K3sToken           string
 	WGPrivateKeys      map[string]string
 	AdminWGPriv        string
@@ -260,6 +281,24 @@ type JournaldConfig struct {
 	SystemMaxUse string
 }
 
+type SSHDConfig struct {
+	Enabled                bool
+	PasswordAuthentication bool
+	PermitRootLogin        string
+	MaxAuthTries           int
+	X11Forwarding          bool
+}
+
+type Fail2banConfig struct {
+	Enabled          bool
+	MaxRetry         int
+	FindTime         string
+	BanTime          string
+	BanTimeIncrement bool
+	BanTimeMax       string
+	IgnoreCIDRs      []string
+}
+
 type AdminPeerConfig struct {
 	Enabled         bool
 	Name            string
@@ -324,6 +363,8 @@ func expandClusterConfig(ctx context.Context, plan ClusterResourceModel, prior C
 	cfg.Sysctl = expandStringMap(ctx, plan.Sysctl)
 	cfg.KubeletConfig = expandStringMap(ctx, plan.Kubelet)
 	cfg.Journald = expandJournald(ctx, plan.Journald)
+	cfg.SSHD = expandSSHD(ctx, plan.SSHD)
+	cfg.Fail2ban = expandFail2ban(ctx, plan.Fail2ban)
 
 	priorKeys := map[string]string{}
 	if !prior.WireGuardPrivateKeys.IsNull() && !prior.WireGuardPrivateKeys.IsUnknown() {
@@ -359,22 +400,13 @@ func expandClusterConfig(ctx context.Context, plan ClusterResourceModel, prior C
 		if hostname != "" {
 			name = hostname
 		}
-		sshCfg := SSHConfig{
-			User:           valueStringDefault(n.SSHUser, provider.SSHUser),
-			Port:           valueIntDefault(n.SSHPort, provider.SSHPort),
-			Password:       valueStringDefault(n.SSHPassword, provider.SSHPassword),
-			PrivateKey:     valueStringDefault(n.SSHPrivateKey, provider.SSHPrivateKey),
-			PrivateKeyPath: valueStringDefault(n.SSHPrivateKeyPath, provider.SSHPrivateKeyPath),
-			Timeout:        provider.SSHTimeout,
-			Insecure:       provider.InsecureIgnoreHostKey,
-		}
 		cfg.Nodes[key] = NodeConfig{
 			Key:      key,
 			Name:     name,
 			PublicIP: n.PublicIP.ValueString(),
 			Role:     n.Role.ValueString(),
 			Hostname: hostname,
-			SSH:      sshCfg,
+			SSH:      nodeSSHConfig(n, provider),
 		}
 		cfg.NodeNames = append(cfg.NodeNames, key)
 	}
@@ -459,6 +491,18 @@ func expandClusterConfig(ctx context.Context, plan ClusterResourceModel, prior C
 
 	cfg.K3s.DisableComponents = mergedDisableComponents(cfg.K3s.DisableComponents, cfg.Addons.Traefik.Mode)
 	return cfg, diags
+}
+
+func nodeSSHConfig(n NodeModel, provider ProviderConfig) SSHConfig {
+	return SSHConfig{
+		User:           valueStringDefault(n.SSHUser, provider.SSHUser),
+		Port:           valueIntDefault(n.SSHPort, provider.SSHPort),
+		Password:       valueStringDefault(n.SSHPassword, provider.SSHPassword),
+		PrivateKey:     valueStringDefault(n.SSHPrivateKey, provider.SSHPrivateKey),
+		PrivateKeyPath: valueStringDefault(n.SSHPrivateKeyPath, provider.SSHPrivateKeyPath),
+		Timeout:        provider.SSHTimeout,
+		Insecure:       provider.InsecureIgnoreHostKey,
+	}
 }
 
 func clusterToState(ctx context.Context, cfg ClusterConfig, plan ClusterResourceModel, kubeconfig, serverURL, adminConfig string, adminConfigs map[string]string, statuses map[string]string) (ClusterResourceModel, diag.Diagnostics) {
@@ -634,6 +678,38 @@ func expandJournald(ctx context.Context, obj types.Object) JournaldConfig {
 	var m JournaldModel
 	obj.As(ctx, &m, basetypes.ObjectAsOptions{})
 	return JournaldConfig{SystemMaxUse: strings.TrimSpace(valueStringDefault(m.SystemMaxUse, ""))}
+}
+
+func expandSSHD(ctx context.Context, obj types.Object) SSHDConfig {
+	if obj.IsNull() || obj.IsUnknown() {
+		return SSHDConfig{}
+	}
+	var m SSHDModel
+	obj.As(ctx, &m, basetypes.ObjectAsOptions{})
+	return SSHDConfig{
+		Enabled:                true,
+		PasswordAuthentication: valueBoolDefault(m.PasswordAuthentication, false),
+		PermitRootLogin:        strings.TrimSpace(valueStringDefault(m.PermitRootLogin, "prohibit-password")),
+		MaxAuthTries:           valueIntDefault(m.MaxAuthTries, 3),
+		X11Forwarding:          valueBoolDefault(m.X11Forwarding, false),
+	}
+}
+
+func expandFail2ban(ctx context.Context, obj types.Object) Fail2banConfig {
+	if obj.IsNull() || obj.IsUnknown() {
+		return Fail2banConfig{}
+	}
+	var m Fail2banModel
+	obj.As(ctx, &m, basetypes.ObjectAsOptions{})
+	return Fail2banConfig{
+		Enabled:          valueBoolDefault(m.Enabled, true),
+		MaxRetry:         valueIntDefault(m.MaxRetry, 5),
+		FindTime:         strings.TrimSpace(valueStringDefault(m.FindTime, "10m")),
+		BanTime:          strings.TrimSpace(valueStringDefault(m.BanTime, "1h")),
+		BanTimeIncrement: valueBoolDefault(m.BanTimeIncrement, true),
+		BanTimeMax:       strings.TrimSpace(valueStringDefault(m.BanTimeMax, "1w")),
+		IgnoreCIDRs:      stringList(ctx, m.IgnoreCIDRs),
+	}
 }
 
 func expandAdminPeer(ctx context.Context, obj types.Object) AdminPeerConfig {
