@@ -147,7 +147,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 	if cfg.WireGuard.Enabled {
 		for _, key := range cfg.NodeNames {
 			n := cfg.Nodes[key]
-			client, err := DialSSH(n.PublicIP, n.SSH)
+			client, err := dialNode(cfg, n)
 			if err != nil {
 				return "", "", "", nil, statuses, err
 			}
@@ -169,7 +169,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 		}
 		for _, key := range cfg.NodeNames {
 			n := cfg.Nodes[key]
-			client, err := DialSSH(n.PublicIP, n.SSH)
+			client, err := dialNode(cfg, n)
 			if err != nil {
 				return "", "", "", nil, statuses, err
 			}
@@ -182,7 +182,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 	} else {
 		for _, key := range cfg.NodeNames {
 			n := cfg.Nodes[key]
-			client, err := DialSSH(n.PublicIP, n.SSH)
+			client, err := dialNode(cfg, n)
 			if err != nil {
 				return "", "", "", nil, statuses, err
 			}
@@ -203,7 +203,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 	if cfg.Firewall.Enabled {
 		for _, key := range cfg.NodeNames {
 			n := cfg.Nodes[key]
-			client, err := DialSSH(n.PublicIP, n.SSH)
+			client, err := dialForFirewall(cfg, n)
 			if err != nil {
 				return "", "", "", nil, statuses, err
 			}
@@ -217,7 +217,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 
 	for _, key := range cfg.NodeNames {
 		n := cfg.Nodes[key]
-		client, err := DialSSH(n.PublicIP, n.SSH)
+		client, err := dialNode(cfg, n)
 		if err != nil {
 			return "", "", "", nil, statuses, err
 		}
@@ -233,7 +233,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 	if err != nil {
 		return "", "", "", nil, statuses, err
 	}
-	client, err := DialSSH(first.PublicIP, first.SSH)
+	client, err := dialNode(cfg, first)
 	if err != nil {
 		return "", "", "", nil, statuses, err
 	}
@@ -266,7 +266,7 @@ func (r *clusterResource) applyCluster(ctx context.Context, cfg ClusterConfig) (
 func (r *clusterResource) bestEffortDelete(ctx context.Context, cfg ClusterConfig) error {
 	for _, key := range cfg.NodeNames {
 		n := cfg.Nodes[key]
-		client, err := DialSSH(n.PublicIP, n.SSH)
+		client, err := dialNode(cfg, n)
 		if err != nil {
 			continue
 		}
@@ -307,6 +307,7 @@ func clusterSchema(ctx context.Context) schema.Schema {
 			"journald":                     journaldAttribute(),
 			"sshd":                         sshdAttribute(),
 			"fail2ban":                     fail2banAttribute(),
+			"ssh_over_wireguard":           sshOverWireGuardAttribute(),
 			"kubeconfig":                   schema.StringAttribute{Computed: true, Sensitive: true},
 			"server_url":                   schema.StringAttribute{Computed: true},
 			"admin_wireguard_config":       schema.StringAttribute{Computed: true, Sensitive: true},

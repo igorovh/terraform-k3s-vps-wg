@@ -41,7 +41,7 @@ func configureSSHD(client *SSHClient, cfg ClusterConfig, node NodeConfig) error 
 		restore()
 		return err
 	}
-	if err := probeSSHLogin(node); err != nil {
+	if err := probeSSHLogin(cfg, node); err != nil {
 		restore()
 		_ = reloadSSHD(client)
 		return fmt.Errorf("new SSH login to %s failed after the sshd change, reverted: %w", node.Name, err)
@@ -130,14 +130,14 @@ func reloadSSHD(client *SSHClient) error {
 	return err
 }
 
-func probeSSHLogin(node NodeConfig) error {
+func probeSSHLogin(cfg ClusterConfig, node NodeConfig) error {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
 			time.Sleep(2 * time.Second)
 		}
 		var probe *SSHClient
-		probe, err = DialSSH(node.PublicIP, node.SSH)
+		probe, err = dialNode(cfg, node)
 		if err != nil {
 			continue
 		}

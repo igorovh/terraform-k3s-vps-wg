@@ -213,6 +213,17 @@ func fail2banAttribute() schema.SingleNestedAttribute {
 	}
 }
 
+func sshOverWireGuardAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional:            true,
+		MarkdownDescription: "Connect to nodes over their WireGuard IP and fall back to public_ip only for nodes not yet in the mesh. Required for firewall.ssh_allowed_cidrs = [].",
+		Attributes: map[string]schema.Attribute{
+			"enabled": schema.BoolAttribute{Optional: true, MarkdownDescription: "Defaults to true when the block is set."},
+			"port":    schema.Int64Attribute{Optional: true, MarkdownDescription: "Port sshd listens on, used with the WireGuard IP. Defaults to 22; node ssh_port stays the public, possibly forwarded, port."},
+		},
+	}
+}
+
 func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 	var nodes []NodeModel
@@ -290,6 +301,7 @@ func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnosti
 	diags.Append(validateJournald(expandJournald(ctx, plan.Journald))...)
 	diags.Append(validateSSHD(expandSSHD(ctx, plan.SSHD))...)
 	diags.Append(validateFail2ban(expandFail2ban(ctx, plan.Fail2ban))...)
+	diags.Append(validateSSHOverWireGuard(expandSSHOverWireGuard(ctx, plan.SSHOverWG), wg, expandFirewall(ctx, plan.Firewall))...)
 	addons := expandAddons(ctx, plan.Addons)
 	if addons.Traefik.Mode != "default" && addons.Traefik.Mode != "disabled" && addons.Traefik.Mode != "install" {
 		diags.AddAttributeError(pathRoot("addons"), "Invalid Traefik mode", "addons.traefik.mode must be one of default, disabled, install.")
@@ -381,6 +393,20 @@ func validateSSHD(s SSHDConfig) diag.Diagnostics {
 	}
 	if s.MaxAuthTries < 1 || s.MaxAuthTries > 20 {
 		diags.AddAttributeError(pathRoot("sshd"), "Invalid sshd.max_auth_tries", "max_auth_tries must be between 1 and 20.")
+	}
+	return diags
+}
+
+func validateSSHOverWireGuard(s SSHOverWireGuardConfig, wg WireGuardConfig, fw FirewallConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if s.Enabled && !wg.Enabled {
+		diags.AddAttributeError(pathRoot("ssh_over_wireguard"), "ssh_over_wireguard requires WireGuard", "Set wireguard.enabled = true or remove ssh_over_wireguard.")
+	}
+	if s.Enabled && (s.Port < 1 || s.Port > 65535) {
+		diags.AddAttributeError(pathRoot("ssh_over_wireguard"), "Invalid ssh_over_wireguard.port", "port must be between 1 and 65535.")
+	}
+	if fw.Enabled && len(fw.SSHAllowedCIDRs) == 0 && !s.Enabled {
+		diags.AddAttributeError(pathRoot("firewall"), "Empty ssh_allowed_cidrs needs ssh_over_wireguard", "firewall.ssh_allowed_cidrs = [] closes public SSH; set ssh_over_wireguard so the provider can still reach the nodes.")
 	}
 	return diags
 }
