@@ -37,6 +37,7 @@ resource "vpsk3s_cluster" "test" {
 - `journald` is optional and limits the systemd journal on every node.
 - `sshd` is optional and hardens sshd on every node.
 - `fail2ban` is optional and bans IPs that fail SSH logins on every node.
+- `ssh_over_wireguard` is optional and makes the provider connect over WireGuard, so public SSH can be closed.
 
 ## Node Object
 
@@ -215,7 +216,24 @@ firewall = {
 }
 ```
 
-Only UFW is implemented. Be careful not to block SSH.
+Only UFW is implemented. Be careful not to block SSH. Leaving `ssh_allowed_cidrs` unset allows SSH from `0.0.0.0/0`; `ssh_allowed_cidrs = []` adds no public SSH rule and requires `ssh_over_wireguard`.
+
+## SSH Over WireGuard
+
+```hcl
+ssh_over_wireguard = {
+  port = 22 # sshd port behind the WireGuard IP
+}
+
+firewall = {
+  enabled           = true
+  ssh_allowed_cidrs = [] # no public SSH; UFW already allows everything on the WireGuard interface
+}
+```
+
+The provider connects to each node's WireGuard IP and `ssh_over_wireguard.port`, and falls back to `public_ip` and the node `ssh_port` when that fails, so a new node is bootstrapped over its public address. The machine running Terraform must be a WireGuard peer of every node: use an `admin_peers` config and refresh it after adding a node, since a config created earlier has no peer for the new node.
+
+Before the firewall step closes public SSH, the provider connects to every node over WireGuard without the fallback and stops the apply if one is unreachable, so public SSH stays open until WireGuard access works.
 
 ## Addons
 

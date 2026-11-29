@@ -48,6 +48,7 @@ type ClusterResourceModel struct {
 	Journald   types.Object `tfsdk:"journald"`
 	SSHD       types.Object `tfsdk:"sshd"`
 	Fail2ban   types.Object `tfsdk:"fail2ban"`
+	SSHOverWG  types.Object `tfsdk:"ssh_over_wireguard"`
 
 	Kubeconfig                types.String `tfsdk:"kubeconfig"`
 	ServerURL                 types.String `tfsdk:"server_url"`
@@ -159,6 +160,11 @@ type Fail2banModel struct {
 	IgnoreCIDRs      types.List   `tfsdk:"ignore_cidrs"`
 }
 
+type SSHOverWireGuardModel struct {
+	Enabled types.Bool  `tfsdk:"enabled"`
+	Port    types.Int64 `tfsdk:"port"`
+}
+
 type DNSModel struct {
 	Nameservers   types.List `tfsdk:"nameservers"`
 	SearchDomains types.List `tfsdk:"search_domains"`
@@ -192,6 +198,7 @@ type ClusterConfig struct {
 	Journald           JournaldConfig
 	SSHD               SSHDConfig
 	Fail2ban           Fail2banConfig
+	SSHOverWireGuard   SSHOverWireGuardConfig
 	K3sToken           string
 	WGPrivateKeys      map[string]string
 	AdminWGPriv        string
@@ -299,6 +306,11 @@ type Fail2banConfig struct {
 	IgnoreCIDRs      []string
 }
 
+type SSHOverWireGuardConfig struct {
+	Enabled bool
+	Port    int
+}
+
 type AdminPeerConfig struct {
 	Enabled         bool
 	Name            string
@@ -365,6 +377,7 @@ func expandClusterConfig(ctx context.Context, plan ClusterResourceModel, prior C
 	cfg.Journald = expandJournald(ctx, plan.Journald)
 	cfg.SSHD = expandSSHD(ctx, plan.SSHD)
 	cfg.Fail2ban = expandFail2ban(ctx, plan.Fail2ban)
+	cfg.SSHOverWireGuard = expandSSHOverWireGuard(ctx, plan.SSHOverWG)
 
 	priorKeys := map[string]string{}
 	if !prior.WireGuardPrivateKeys.IsNull() && !prior.WireGuardPrivateKeys.IsUnknown() {
@@ -710,6 +723,15 @@ func expandFail2ban(ctx context.Context, obj types.Object) Fail2banConfig {
 		BanTimeMax:       strings.TrimSpace(valueStringDefault(m.BanTimeMax, "1w")),
 		IgnoreCIDRs:      stringList(ctx, m.IgnoreCIDRs),
 	}
+}
+
+func expandSSHOverWireGuard(ctx context.Context, obj types.Object) SSHOverWireGuardConfig {
+	if obj.IsNull() || obj.IsUnknown() {
+		return SSHOverWireGuardConfig{}
+	}
+	var m SSHOverWireGuardModel
+	obj.As(ctx, &m, basetypes.ObjectAsOptions{})
+	return SSHOverWireGuardConfig{Enabled: valueBoolDefault(m.Enabled, true), Port: valueIntDefault(m.Port, 22)}
 }
 
 func expandAdminPeer(ctx context.Context, obj types.Object) AdminPeerConfig {

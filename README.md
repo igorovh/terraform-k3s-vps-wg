@@ -9,7 +9,7 @@ terraform {
   required_providers {
     vpsk3s = {
       source  = "igorovh/k3s-vps-wg"
-      version = "0.1.7"
+      version = "0.1.8"
     }
   }
 }
@@ -68,6 +68,7 @@ Run `terraform init` and `terraform apply`. The target node must already exist a
 - `journald` unset: journald keeps up to 10% of the filesystem, capped at 4G. See [Journald](docs/resources/cluster.md#journald).
 - `sshd` unset: the provider leaves sshd as the VPS image set it. Set `sshd = {}` to turn off password logins; see [SSHD](docs/resources/cluster.md#sshd).
 - `fail2ban` unset: fail2ban is not installed. See [Fail2ban](docs/resources/cluster.md#fail2ban).
+- `ssh_over_wireguard` unset: the provider connects to `public_ip`. See [SSH Over WireGuard](docs/resources/cluster.md#ssh-over-wireguard).
 
 With WireGuard enabled, K3s node traffic and kubeconfig use the WireGuard IP of the first server node. To use `kubectl` locally, your workstation must reach that private network, typically through `admin_peer`.
 
@@ -164,7 +165,7 @@ make install-local
 This copies the binary to Terraform's local plugin directory:
 
 ```text
-<terraform-plugin-root>/registry.terraform.io/igorovh/k3s-vps-wg/0.1.7/<os>_<arch>/terraform-provider-k3s-vps-wg_v0.1.7
+<terraform-plugin-root>/registry.terraform.io/igorovh/k3s-vps-wg/0.1.8/<os>_<arch>/terraform-provider-k3s-vps-wg_v0.1.8
 ```
 
 On Windows the plugin root is `%APPDATA%/terraform.d/plugins`. On Linux and macOS it is `~/.terraform.d/plugins`.
