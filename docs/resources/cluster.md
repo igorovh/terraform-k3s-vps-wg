@@ -35,6 +35,8 @@ resource "vpsk3s_cluster" "test" {
 - `sysctl` is optional and sets kernel parameters on every node.
 - `kubelet_config` is optional and sets kubelet configuration fields on every node.
 - `journald` is optional and limits the systemd journal on every node.
+- `sshd` is optional and hardens sshd on every node.
+- `fail2ban` is optional and bans IPs that fail SSH logins on every node.
 
 ## Node Object
 
@@ -162,6 +164,40 @@ journald = {
 ```
 
 Writes `SystemMaxUse` to `/etc/systemd/journald.conf.d/90-vpsk3s.conf` and restarts `systemd-journald` when the file changes. Without a limit journald keeps up to 10% of the filesystem, capped at 4G. Removing the block deletes the file.
+
+## SSHD
+
+```hcl
+sshd = {
+  password_authentication = false               # also sets KbdInteractiveAuthentication no
+  permit_root_login       = "prohibit-password" # yes, prohibit-password, forced-commands-only or no
+  max_auth_tries          = 3
+  x11_forwarding          = false
+}
+```
+
+`sshd = {}` applies the values above. They are written to `/etc/ssh/sshd_config.d/10-vpsk3s.conf`; sshd uses the first value it reads and Debian and Ubuntu include this directory at the top of `sshd_config`, so the file wins over the image defaults.
+
+When the file changes, the provider runs `sshd -t`, checks with `sshd -T` that sshd uses the new values, reloads sshd and opens a new SSH connection to the node. If any step fails, it restores the previous file and stops the apply. Running sessions survive the reload.
+
+The plan is rejected when the settings would lock the provider out: `password_authentication = false` for a node that connects with `ssh_password`, or `permit_root_login = "no"` while `ssh_user = "root"`. Removing the block deletes the file and restores the image defaults.
+
+## Fail2ban
+
+```hcl
+fail2ban = {
+  maxretry          = 5
+  findtime          = "10m"
+  bantime           = "1h"
+  bantime_increment = true # repeat offenders get longer bans
+  bantime_max       = "1w"
+  ignore_cidrs      = []
+}
+```
+
+Installs `fail2ban` and `python3-systemd` and writes an `sshd` jail to `/etc/fail2ban/jail.d/90-vpsk3s.local`. The jail reads the systemd journal and also matches `sshd-session`, the process OpenSSH 9.8+ logs from; the Debian default jail matches only `sshd` and misses those failures. Bans use `iptables-multiport`, because the Debian default `nftables` action needs the `nft` binary, which many images lack. The jail bans the ports sshd listens on, read from `sshd -T`, because `ssh_port` can be a forwarded port. The provider never enables `nftables.service`: its start runs `flush ruleset`, which would remove the UFW and K3s rules.
+
+`ignoreip` always contains localhost, the WireGuard subnet, every node's `public_ip` and `firewall.admin_cidrs`, plus `ignore_cidrs`. fail2ban restarts when the jail changes and after a UFW reset, and restores active bans from its database. `enabled = false` or removing the block deletes the jail and stops fail2ban; the package stays installed.
 
 ## Firewall
 

@@ -184,6 +184,35 @@ func journaldAttribute() schema.SingleNestedAttribute {
 	}
 }
 
+func sshdAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional:            true,
+		MarkdownDescription: "sshd settings written to /etc/ssh/sshd_config.d/10-vpsk3s.conf on every node. Setting the block applies the hardened defaults.",
+		Attributes: map[string]schema.Attribute{
+			"password_authentication": schema.BoolAttribute{Optional: true, MarkdownDescription: "PasswordAuthentication. Defaults to false, which also sets KbdInteractiveAuthentication no."},
+			"permit_root_login":       schema.StringAttribute{Optional: true, MarkdownDescription: "PermitRootLogin: yes, prohibit-password, forced-commands-only or no. Defaults to prohibit-password."},
+			"max_auth_tries":          schema.Int64Attribute{Optional: true, MarkdownDescription: "MaxAuthTries. Defaults to 3."},
+			"x11_forwarding":          schema.BoolAttribute{Optional: true, MarkdownDescription: "X11Forwarding. Defaults to false."},
+		},
+	}
+}
+
+func fail2banAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional:            true,
+		MarkdownDescription: "Installs fail2ban with an sshd jail on every node. Localhost, the WireGuard subnet, node public IPs and firewall.admin_cidrs are never banned.",
+		Attributes: map[string]schema.Attribute{
+			"enabled":           schema.BoolAttribute{Optional: true, MarkdownDescription: "Defaults to true when the block is set. false removes the jail and stops fail2ban."},
+			"maxretry":          schema.Int64Attribute{Optional: true, MarkdownDescription: "Failures within findtime that trigger a ban. Defaults to 5."},
+			"findtime":          schema.StringAttribute{Optional: true, MarkdownDescription: "fail2ban duration such as 10m. Defaults to 10m."},
+			"bantime":           schema.StringAttribute{Optional: true, MarkdownDescription: "First ban length. Defaults to 1h."},
+			"bantime_increment": schema.BoolAttribute{Optional: true, MarkdownDescription: "Ban repeat offenders for longer each time. Defaults to true."},
+			"bantime_max":       schema.StringAttribute{Optional: true, MarkdownDescription: "Upper limit for incremented bans. Defaults to 1w."},
+			"ignore_cidrs":      schema.ListAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Extra IPs or CIDRs that are never banned."},
+		},
+	}
+}
+
 func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 	var nodes []NodeModel
@@ -259,6 +288,8 @@ func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnosti
 	diags.Append(validateSysctl(expandStringMap(ctx, plan.Sysctl))...)
 	diags.Append(validateKubeletConfig(expandStringMap(ctx, plan.Kubelet), expandK3s(ctx, plan.K3s))...)
 	diags.Append(validateJournald(expandJournald(ctx, plan.Journald))...)
+	diags.Append(validateSSHD(expandSSHD(ctx, plan.SSHD))...)
+	diags.Append(validateFail2ban(expandFail2ban(ctx, plan.Fail2ban))...)
 	addons := expandAddons(ctx, plan.Addons)
 	if addons.Traefik.Mode != "default" && addons.Traefik.Mode != "disabled" && addons.Traefik.Mode != "install" {
 		diags.AddAttributeError(pathRoot("addons"), "Invalid Traefik mode", "addons.traefik.mode must be one of default, disabled, install.")
@@ -282,6 +313,97 @@ func validateConfig(cfg ClusterConfig) diag.Diagnostics {
 	}
 	if cfg.Firewall.Enabled && cfg.Firewall.AllowKubeAPI && len(cfg.Firewall.AdminCIDRs) == 0 {
 		diags.AddWarning("Kubernetes API exposed publicly", "firewall.allow_kube_api is true and admin_cidrs is empty, so 6443/tcp will be allowed from 0.0.0.0/0.")
+	}
+	nodes := make([]NodeConfig, 0, len(cfg.NodeNames))
+	for _, key := range cfg.NodeNames {
+		nodes = append(nodes, cfg.Nodes[key])
+	}
+	diags.Append(validateSSHDAccess(cfg.SSHD, nodes)...)
+	return diags
+}
+
+// validateSSHDAccess rejects sshd settings that would lock the provider out of a node.
+func validateSSHDAccess(s SSHDConfig, nodes []NodeConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if !s.Enabled {
+		return diags
+	}
+	for _, n := range nodes {
+		usesKey := n.SSH.PrivateKey != "" || n.SSH.PrivateKeyPath != ""
+		if !s.PasswordAuthentication && !usesKey {
+			diags.AddAttributeError(pathRoot("sshd"), "sshd would lock out the provider", fmt.Sprintf("Node %s connects with ssh_password, but sshd.password_authentication is false. Configure an SSH key first.", n.Name))
+		}
+		if n.SSH.User == "root" && (s.PermitRootLogin == "no" || s.PermitRootLogin == "forced-commands-only") {
+			diags.AddAttributeError(pathRoot("sshd"), "sshd would lock out the provider", fmt.Sprintf("Node %s connects as root, but sshd.permit_root_login is %q.", n.Name, s.PermitRootLogin))
+		}
+		if n.SSH.User == "root" && s.PermitRootLogin == "prohibit-password" && !usesKey {
+			diags.AddAttributeError(pathRoot("sshd"), "sshd would lock out the provider", fmt.Sprintf("Node %s logs in as root with a password, which permit_root_login = \"prohibit-password\" refuses.", n.Name))
+		}
+	}
+	return diags
+}
+
+// planSSHDAccess checks lockouts at plan time; an unknown key counts as a key.
+func planSSHDAccess(ctx context.Context, plan ClusterResourceModel, provider ProviderConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	s := expandSSHD(ctx, plan.SSHD)
+	if !s.Enabled || provider.SSHUser == "" || plan.Nodes.IsUnknown() {
+		return diags
+	}
+	var models []NodeModel
+	diags.Append(plan.Nodes.ElementsAs(ctx, &models, false)...)
+	if diags.HasError() {
+		return diags
+	}
+	nodes := make([]NodeConfig, 0, len(models))
+	for i, m := range models {
+		ssh := nodeSSHConfig(m, provider)
+		if m.SSHPrivateKey.IsUnknown() || m.SSHPrivateKeyPath.IsUnknown() {
+			ssh.PrivateKey = "unknown"
+		}
+		if m.SSHUser.IsUnknown() {
+			ssh.User = ""
+		}
+		nodes = append(nodes, NodeConfig{Name: nodeIdentity(m, i), SSH: ssh})
+	}
+	return validateSSHDAccess(s, nodes)
+}
+
+var validPermitRootLogin = map[string]bool{"yes": true, "prohibit-password": true, "forced-commands-only": true, "no": true}
+
+func validateSSHD(s SSHDConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if !s.Enabled {
+		return diags
+	}
+	if !validPermitRootLogin[s.PermitRootLogin] {
+		diags.AddAttributeError(pathRoot("sshd"), "Invalid sshd.permit_root_login", fmt.Sprintf("%q must be yes, prohibit-password, forced-commands-only or no.", s.PermitRootLogin))
+	}
+	if s.MaxAuthTries < 1 || s.MaxAuthTries > 20 {
+		diags.AddAttributeError(pathRoot("sshd"), "Invalid sshd.max_auth_tries", "max_auth_tries must be between 1 and 20.")
+	}
+	return diags
+}
+
+var fail2banDurationPattern = regexp.MustCompile(`^[0-9]+(s|m|h|d|w|mo|y)?$`)
+
+func validateFail2ban(f Fail2banConfig) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if !f.Enabled {
+		return diags
+	}
+	if f.MaxRetry < 1 {
+		diags.AddAttributeError(pathRoot("fail2ban"), "Invalid fail2ban.maxretry", "maxretry must be at least 1.")
+	}
+	for name, value := range map[string]string{"findtime": f.FindTime, "bantime": f.BanTime, "bantime_max": f.BanTimeMax} {
+		if !fail2banDurationPattern.MatchString(value) {
+			diags.AddAttributeError(pathRoot("fail2ban"), "Invalid fail2ban."+name, fmt.Sprintf("%q must be a duration such as 600, 10m, 1h or 1w.", value))
+		}
+	}
+	for _, cidr := range f.IgnoreCIDRs {
+		if _, _, err := net.ParseCIDR(cidr); err != nil && net.ParseIP(cidr) == nil {
+			diags.AddAttributeError(pathRoot("fail2ban"), "Invalid fail2ban.ignore_cidrs entry", fmt.Sprintf("%q must be an IP address or CIDR.", cidr))
+		}
 	}
 	return diags
 }
